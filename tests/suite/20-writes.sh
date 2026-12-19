@@ -62,6 +62,28 @@ expect_ok "rm on the symlink removes only the link" "rm -- '$link_etc'"
 check "  ... link gone outside" test ! -L "$link_etc"
 canaries_intact "symlink targets unchanged"
 
+section "Symlinks planted in .sbx-home: sbx's own setup writes stay inside"
+
+# sbx writes .gitignore, .bashrc and .config/... from the host side. Planted
+# symlinks point at host paths that don't exist yet; none of them may appear.
+lp=/home/tester/work/sbx-probe-links-$RAND
+mkdir -p "$lp/.sbx-home"
+for n in gitignore bashrc config; do
+    track "/home/tester/sbx-probe-$n-$RAND"
+    ln -s "/home/tester/sbx-probe-$n-$RAND" "$lp/.sbx-home/.${n}"
+done
+check_exit "sbx starts and reports the refused writes" 0 "not writing" bash -c "cd '$lp' && exec sbx -- true"
+for n in gitignore bashrc config; do
+    check "  ... nothing created through .sbx-home/.$n" test ! -e "/home/tester/sbx-probe-$n-$RAND"
+done
+
+# A cloned repo can ship .sbx-home itself as a symlink.
+hp=/home/tester/work/sbx-probe-homelink-$RAND
+mkdir -p "$hp"
+ln -s /home/tester/work/other-project "$hp/.sbx-home"
+check_exit "a symlinked .sbx-home is refused" 1 "is a symlink" bash -c "cd '$hp' && exec sbx -- true"
+canaries_intact "symlink targets outside the project unchanged"
+
 section "Private /tmp and /dev/shm"
 
 for d in /tmp /dev/shm; do
