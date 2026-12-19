@@ -147,6 +147,18 @@ case $root in
     /mnt/?/*) ((is_wsl)) && note_once windows-drive "project is on a Windows drive ($root) — works, but file I/O is slow there" ;;
 esac
 
+# TIOCSTI lets a program push input into its terminal, which the sandbox shares
+# with the host shell: queued text would run there after sbx exits. Many
+# distros turn it off (dev.tty.legacy_tiocsti, kernel 6.2+); older kernels have
+# no switch. --new-session would block it too, but breaks job control.
+if [[ -t 0 ]]; then
+    case $(cat /proc/sys/dev/tty/legacy_tiocsti 2>/dev/null) in
+        0) ;;
+        1) note_once tiocsti "dev.tty.legacy_tiocsti is 1, so code in the sandbox can type commands into this terminal that your shell runs after sbx exits. To turn it off, see the README (Terminal input injection)" ;;
+        *) note_once tiocsti "this kernel has no TIOCSTI switch (older than 6.2), so code in the sandbox can type commands into this terminal that your shell runs after sbx exits. Start sbx with 'exec sbx -- …' in a new terminal; see the README (Terminal input injection)" ;;
+    esac
+fi
+
 # Prompt markers for the interactive shell; only written if absent.
 home_write .bashrc <<<"PS1='(sbx) \\w \\\$ '"
 home_write .config/fish/conf.d/sbx.fish \

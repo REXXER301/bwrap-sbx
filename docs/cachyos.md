@@ -95,9 +95,12 @@ default, snapshot before risky runs (with the project as its own subvolume):
 **GPU.** `--gpu` exposes `/dev/nvidia*` and `/dev/dri` with full access. There's no VRAM
 partitioning, so the sandbox can starve a llama.cpp server running on the host.
 
-**Terminal.** `--new-session` is deliberately left out, because it breaks Ctrl-C and TUIs. On
-kernels ≥ 6.2 `TIOCSTI` is disabled by default (`dev.tty.legacy_tiocsti=0`), and that's what
-the flag would otherwise protect against. Check with `sysctl dev.tty.legacy_tiocsti`.
+**Terminal.** `--new-session` is deliberately left out, because it detaches the terminal and
+breaks Ctrl-Z and Ctrl-C for many programs. What it would protect against is `TIOCSTI` input
+injection. CachyOS builds its kernel without legacy `TIOCSTI`, so `sysctl
+dev.tty.legacy_tiocsti` prints `0` and nothing is needed. That is a distro setting, not a
+kernel default: on other systems check it, as described in the README (Terminal input
+injection).
 
 **Tighter `/etc`.** `/etc` is readable. If that matters, replace `--ro-bind /etc /etc` with
 individual binds of `resolv.conf`, `ssl`, `passwd`, `group` and whatever else your tools need.
