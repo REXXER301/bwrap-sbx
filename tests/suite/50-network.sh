@@ -75,8 +75,23 @@ else
         bash -c "cd '$PROJ' && exec sbx -- true"
     check_exit "  ... --offline still runs" 0 "" bash -c "cd '$PROJ' && exec sbx --offline --port $bridge_port -- true"
 fi
+
+# Without perl sbx can't apply Landlock on any kernel, so this checks the
+# fallback on every runner: a PATH of links to /usr/bin with perl left out.
+# The folder stays behind (no folder removal); the container is thrown away.
+noperl=/tmp/sbx-probe-noperl-$RAND
+mkdir "$noperl"
+for f in /usr/bin/*; do
+    [[ ${f##*/} == perl* ]] || ln -s "$f" "$noperl/"
+done
+check_exit "no perl: refuses to run online next to an abstract D-Bus socket" 1 "refusing to run online" \
+    env PATH="$noperl" bash -c "cd '$PROJ' && exec /usr/local/bin/sbx -- true"
 kill "$dbus_pid" 2>/dev/null
 wait "$dbus_pid" 2>/dev/null
+# The note shows once per project, so drop the marker an earlier run may have left.
+remove_probe "$PROJ/.sbx-home/.sbx-notes/landlock"
+check_exit "no perl: runs online and notes that abstract sockets are reachable" 0 "it needs perl in /usr" \
+    env PATH="$noperl" bash -c "cd '$PROJ' && exec /usr/local/bin/sbx -- true"
 expect_denied "unix socket in the host's /tmp is unreachable (online)" "$(pong_script UNIX-CONNECT:$unix_sock)"
 
 section "Network --offline"
