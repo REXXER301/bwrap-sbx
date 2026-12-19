@@ -175,6 +175,20 @@ For agents, sbx limits the potential damage to the project directory. For hostil
 - **Anything over the network when online.** The online mode shares the host network: the
   internet, your LAN, and every service on the host's `127.0.0.1` (databases, dev servers,
   an unauthenticated Ollama). Only `--offline` has a hard network boundary.
+- **Terminal input injection.** The sandbox shares your terminal. Where the kernel allows
+  `TIOCSTI`, a program can push text into the terminal's input as if you had typed it, and
+  your shell runs it outside the sandbox after `sbx` exits. sbx notes it once per project
+  when this is possible. Check with `sysctl dev.tty.legacy_tiocsti`:
+  - `0`: blocked, nothing to do.
+  - `1`: allowed. Turn it off with
+    `echo 'dev.tty.legacy_tiocsti = 0' | sudo tee /etc/sysctl.d/99-tiocsti.conf` and
+    `sudo sysctl --system`.
+  - No such key: a kernel older than 6.2, which always allows it. Start sbx in a new
+    terminal with `exec sbx -- …`. That replaces the shell, so nothing is left to run the
+    text, and the window closes when sbx exits.
+
+  bwrap's `--new-session` would block it too, but it also detaches the terminal, which
+  breaks Ctrl-Z and Ctrl-C for many programs, so sbx leaves it out.
 - **JavaScript from web UIs.** A published UI's frontend runs in your browser, which is
   neither sandboxed nor offline. Malicious custom nodes can ship JS that sends out anything
   the page shows. Use a separate browser profile.

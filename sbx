@@ -95,35 +95,74 @@ if unsafe_path "$root"; then
     exit 1
 fi
 
+# A cloned repo can ship .sbx-home as a symlink (git stores symlinks), and the
+# sbx setup below would then write into wherever it points.
+if [[ -L $home ]]; then
+    echo "sbx: refusing to run: $home is a symlink — make it a real folder (or delete it)" >&2
+    exit 1
+fi
 if [[ ! -d $home ]]; then
-    mkdir -p "$home"
+    mkdir "$home" || exit 1
     echo "sbx: created $home"
 fi
 
+# ---- writes into .sbx-home --------------------------------------------------
+# Code in the sandbox can write .sbx-home and plant symlinks in it. sbx itself
+# runs on the host, so it makes its own writes there inside a throwaway sandbox
+# that sees only /usr and the project, with everything else read-only: a symlink
+# that points elsewhere resolves to nothing there, and the write fails instead
+# of landing on the host. noclobber refuses a symlink as the file itself.
+home_sh() {
+    bwrap --unshare-all --die-with-parent \
+        --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
+        --bind "$root" "$root" --remount-ro / \
+        -- /usr/bin/bash -c "$1" sbx "${@:2}"
+}
+
+# home_write REL < CONTENT: create .sbx-home/REL from stdin if it is absent.
+# Returns 0 if written, 1 if it already exists, 2 if the write was refused.
+home_write() {
+    local f=$home/$1
+    [[ -e $f ]] && return 1
+    if [[ ! -L $f ]] && home_sh 'set -C; mkdir -p -- "${1%/*}" && cat >"$1"' "$f" 2>/dev/null; then
+        return 0
+    fi
+    echo "sbx: not writing $f: it, or a folder above it, is a symlink pointing outside the project" >&2
+    return 2
+}
+
 # .sbx-home collects logins and tokens; keep it out of git without relying on
 # the project's own .gitignore.
-[[ -e $home/.gitignore ]] || printf '*\n' >"$home/.gitignore"
+home_write .gitignore <<<'*'
 
 # Non-critical hints are shown once per project; a marker in .sbx-home/.sbx-notes
 # silences them afterwards (delete the folder to see them again).
 note_once() {
-    local marker=$home/.sbx-notes/$1
-    [[ -e $marker ]] && return
+    [[ -e $home/.sbx-notes/$1 ]] && return
     echo "sbx: note: $2" >&2
-    mkdir -p "${marker%/*}" && : >"$marker"
+    home_write ".sbx-notes/$1" </dev/null
 }
 
 case $root in
     /mnt/?/*) ((is_wsl)) && note_once windows-drive "project is on a Windows drive ($root) — works, but file I/O is slow there" ;;
 esac
 
-# Prompt markers for the interactive shell; only written if absent.
-[[ -f $home/.bashrc ]] || printf '%s\n' "PS1='(sbx) \\w \\\$ '" >"$home/.bashrc"
-if [[ ! -f $home/.config/fish/conf.d/sbx.fish ]]; then
-    mkdir -p "$home/.config/fish/conf.d"
-    printf '%s\n' "function fish_right_prompt; set_color brblack; echo '(sbx)'; set_color normal; end" \
-        >"$home/.config/fish/conf.d/sbx.fish"
+# TIOCSTI lets a program push input into its terminal, which the sandbox shares
+# with the host shell: queued text would run there after sbx exits. Many
+# distros turn it off (dev.tty.legacy_tiocsti, kernel 6.2+); older kernels have
+# no switch. --new-session would block it too, but breaks job control.
+if [[ -t 0 ]]; then
+    case $(cat /proc/sys/dev/tty/legacy_tiocsti 2>/dev/null) in
+        0) ;;
+        1) note_once tiocsti "dev.tty.legacy_tiocsti is 1, so code in the sandbox can type commands into this terminal that your shell runs after sbx exits. To turn it off, see the README (Terminal input injection)" ;;
+        *) note_once tiocsti "this kernel has no TIOCSTI switch (older than 6.2), so code in the sandbox can type commands into this terminal that your shell runs after sbx exits. Start sbx with 'exec sbx -- …' in a new terminal; see the README (Terminal input injection)" ;;
+    esac
 fi
+
+# Prompt markers for the interactive shell; only written if absent.
+home_write .bashrc <<<"PS1='(sbx) \\w \\\$ '"
+home_write .config/fish/conf.d/sbx.fish \
+    <<<"function fish_right_prompt; set_color brblack; echo '(sbx)'; set_color normal; end"
 
 sbx_path="$home/.local/bin:$home/.npm-global/bin:/opt/claude/bin:/usr/local/bin:/usr/bin:/usr/local/sbin:/usr/sbin"
 # WSL ships nvidia-smi and the CUDA user-space libraries here.
@@ -253,12 +292,11 @@ if ((share_auth)); then
     hcred=$HOME/.claude/.credentials.json
     [[ -f $hj || -f $hcred ]] || echo "sbx: --share-auth: no ~/.claude.json or ~/.claude/.credentials.json on the host" >&2
     if [[ -f $hj ]]; then
-        [[ -f $home/.claude.json ]] || echo '{}' >"$home/.claude.json"
+        home_write .claude.json <<<'{}'
         bw+=(--bind "$hj" "$home/.claude.json")
     fi
     if [[ -f $hcred ]]; then
-        mkdir -p "$home/.claude"
-        touch "$home/.claude/.credentials.json"
+        home_write .claude/.credentials.json </dev/null
         bw+=(--bind "$hcred" "$home/.claude/.credentials.json")
     fi
 fi
@@ -274,9 +312,10 @@ cleanup() {
     ((${#pub_pids[@]})) && kill "${pub_pids[@]}" 2>/dev/null
     [[ -n $run_dir ]] && rm -rf "$run_dir"
     # empty mountpoint left by --share-auth would confuse a later run without it
+    # (removed from inside, like the writes: .sbx-home/.claude may be a symlink)
     if ((share_auth)); then
         local c=$home/.claude/.credentials.json
-        [[ -f $c && ! -s $c ]] && rm -f "$c"
+        [[ -f $c && ! -s $c ]] && home_sh '[[ -f $1 && ! -L $1 && ! -s $1 ]] && rm -f -- "$1"' "$c"
     fi
 }
 trap cleanup EXIT
@@ -345,21 +384,19 @@ fi
 # ---- agent instructions -----------------------------------------------------
 # User-level memory for claude (CLAUDE.md) and codex (AGENTS.md). Copied from
 # ~/.config/sbx/AGENTS.md on the host if that exists, otherwise a generic
-# default. Only written if absent; edit or delete freely.
+# default. Only written if absent; edit or delete freely. $1 is relative to .sbx-home.
 write_agent_memory() {
-    [[ -f $1 ]] && return
-    mkdir -p "$(dirname "$1")"
+    [[ -e $home/$1 ]] && return
     local tpl=${XDG_CONFIG_HOME:-$HOME/.config}/sbx/AGENTS.md
     # No ~/.gitconfig or GitHub credentials inside, by design.
     local git_note='No git identity or GitHub credentials here. When committing, reuse the author of the last commit if there is one (git -c user.name=... -c user.email=... commit), otherwise ask. Pushing happens on the host.'
     if [[ -f $tpl ]]; then
-        cp "$tpl" "$1"
+        home_write "$1" <"$tpl"
     elif ((is_wsl)); then
-        printf 'Shell: %s inside a bubblewrap sandbox in WSL2 (Linux userland, no Windows drives visible).\nOnly the project directory is writable.\n%s\n' "${sbx_shell##*/}" "$git_note" >"$1"
+        printf 'Shell: %s inside a bubblewrap sandbox in WSL2 (Linux userland, no Windows drives visible).\nOnly the project directory is writable.\n%s\n' "${sbx_shell##*/}" "$git_note" | home_write "$1"
     else
-        printf 'Shell: %s inside a bubblewrap sandbox. Only the project directory is writable.\n%s\n' "${sbx_shell##*/}" "$git_note" >"$1"
-    fi
-    echo "sbx: wrote $1"
+        printf 'Shell: %s inside a bubblewrap sandbox. Only the project directory is writable.\n%s\n' "${sbx_shell##*/}" "$git_note" | home_write "$1"
+    fi && echo "sbx: wrote $home/$1"
 }
 
 # The base sandbox points OPENAI_* at llama.cpp for pi. Online agents must not
@@ -391,8 +428,7 @@ if [[ ${cmd[0]} == pi ]]; then
             || exit 1
     fi
 
-    if [[ ! -f $pi_dir/models.json ]]; then
-        mkdir -p "$pi_dir"
+    if [[ ! -e $pi_dir/models.json ]]; then
         mid=$(curl -sm2 "http://127.0.0.1:$port/v1/models" \
             | grep -o '"id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
         nctx=$(curl -sm2 "http://127.0.0.1:$port/props" \
@@ -401,7 +437,7 @@ if [[ ${cmd[0]} == pi ]]; then
         [[ -n $nctx ]] || nctx=131072
         mtok=$((nctx / 4 < 32768 ? nctx / 4 : 32768))
 
-        cat >"$pi_dir/models.json" <<EOF
+        home_write .pi/agent/models.json <<EOF || exit 1
 {
   "providers": {
     "llama-cpp": {
@@ -428,9 +464,9 @@ EOF
         [[ $mid == local-model ]] && echo "sbx: llama.cpp not reachable on port $port, model id is a placeholder — fix it in $pi_dir/models.json" >&2
     fi
 
-    if [[ ! -f $pi_dir/settings.json ]]; then
+    if [[ ! -e $pi_dir/settings.json ]]; then
         mid=$(grep -o '"id"[[:space:]]*:[[:space:]]*"[^"]*"' "$pi_dir/models.json" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
-        cat >"$pi_dir/settings.json" <<EOF
+        home_write .pi/agent/settings.json <<EOF
 {
   "defaultProvider": "llama-cpp",
   "defaultModel": "$mid",
@@ -474,9 +510,7 @@ if [[ ${cmd[0]} == claude ]]; then
 
     # Claude Code's own bash sandbox is bubblewrap as well; strict nesting works
     # because sbx mounts an unmasked /proc. See docs/agents.md if it ever breaks.
-    if [[ ! -f $home/.claude/settings.json ]]; then
-        mkdir -p "$home/.claude"
-        cat >"$home/.claude/settings.json" <<'EOF'
+    if home_write .claude/settings.json <<'EOF'; then
 {
   "sandbox": {
     "enabled": true
@@ -486,7 +520,7 @@ EOF
         echo "sbx: wrote $home/.claude/settings.json"
     fi
 
-    write_agent_memory "$home/.claude/CLAUDE.md"
+    write_agent_memory .claude/CLAUDE.md
 fi
 
 # ---- codex bootstrap --------------------------------------------------------
@@ -520,11 +554,10 @@ if [[ ${cmd[0]} == codex ]]; then
         fi
     fi
 
-    write_agent_memory "$home/.codex/AGENTS.md"
+    write_agent_memory .codex/AGENTS.md
 
     # analytics=false also turns off the default statsig metrics exporter.
-    if [[ ${SBX_TELEMETRY:-0} != 1 && ! -f $home/.codex/config.toml ]]; then
-        cat >"$home/.codex/config.toml" <<'EOF'
+    if [[ ${SBX_TELEMETRY:-0} != 1 ]] && home_write .codex/config.toml <<'EOF'; then
 [analytics]
 enabled = false
 
@@ -567,13 +600,11 @@ if [[ ${cmd[0]} == warp ]]; then
     fi
 
     # Warp's global rules file, shared by every project in its normal setup.
-    write_agent_memory "$home/.agents/AGENTS.md"
+    write_agent_memory .agents/AGENTS.md
 
     # Not in Warp's docs, but in its settings schema (warp dump-settings-schema).
     wp_settings=$home/.config/warp-terminal/cli/settings.toml
-    if [[ ${SBX_TELEMETRY:-0} != 1 && ! -f $wp_settings ]]; then
-        mkdir -p "${wp_settings%/*}"
-        cat >"$wp_settings" <<'EOF'
+    if [[ ${SBX_TELEMETRY:-0} != 1 ]] && home_write .config/warp-terminal/cli/settings.toml <<'EOF'; then
 [privacy]
 telemetry_enabled = false
 crash_reporting_enabled = false

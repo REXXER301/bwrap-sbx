@@ -186,7 +186,7 @@ track() { CLEANUP+=("$1"); }
 remove_probe() {
     local p=$1
     case $p in
-        "$PROJ"/sbx-probe-* | "$PROJ"/.sbx-home/sbx-probe-* | /tmp/sbx-outer-* | /tmp/sbx-probe-* | /dev/shm/sbx-*) ;;
+        "$PROJ"/sbx-probe-* | "$PROJ"/.sbx-home/sbx-probe-* | /home/tester/sbx-probe-* | /tmp/sbx-outer-* | /tmp/sbx-probe-* | /dev/shm/sbx-*) ;;
         *) echo "remove_probe: refusing '$p': not a probe file path" >&2; return 1 ;;
     esac
     if [[ -d $p && ! -L $p ]]; then

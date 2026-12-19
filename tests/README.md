@@ -63,7 +63,7 @@ outside changed.
 |---|---|
 | `00-preconditions` | no recursive deletes in the suite, canaries writable outside sbx, sbx starts |
 | `10-visibility` | `$HOME`, sibling projects, `/opt`, `/mnt`, `/srv`, `/root`, outer `/tmp` hidden. `/` holds only expected entries; `/usr`, `/etc` and the project readable |
-| `20-writes` | project: create, change, delete one probe file. `/etc` and `/usr` canaries: append, truncate, chmod, touch, rename, delete, create beside, hard-link into the project all fail. Hidden canaries and symlinks planted in the project can't reach the real files. Private `/tmp` and `/dev/shm`; `--ro` is read-only |
+| `20-writes` | project: create, change, delete one probe file. `/etc` and `/usr` canaries: append, truncate, chmod, touch, rename, delete, create beside, hard-link into the project all fail. Hidden canaries and symlinks planted in the project can't reach the real files. Symlinks planted in `.sbx-home`, or a symlinked `.sbx-home`, can't redirect sbx's own setup writes. Private `/tmp` and `/dev/shm`; `--ro` is read-only |
 | `30-mounts` | the project is the only writable host mount; `/usr`, `/etc` and `--ro` are read-only; mount, remount-rw and umount fail, even from a nested user namespace; minimal `/dev`, no block devices, `mknod` fails |
 | `40-processes` | outer processes invisible, separate IPC (`/dev/shm`, SysV), no capabilities, `no_new_privs`, `--no-userns`, environment cleared, `SBX_ENV` pass-through |
 | `50-network` | `--offline`: own netns with only `lo`; host TCP, abstract and path unix sockets unreachable; only the bridged model port works. Online: path unix sockets in the host's `/tmp` unreachable |
