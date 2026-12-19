@@ -1,14 +1,15 @@
 # Coding agents under `sbx`
 
-All three agents follow the same contract. The first `sbx -- <agent>` run **with the network
+All four agents follow the same contract. The first `sbx -- <agent>` run **with the network
 on** installs the agent into the project's `.sbx-home` and writes a minimal config. Every
 file is only created if absent, so edit freely; sbx never overwrites. Delete `.sbx-home` to
 start over.
 
 ## Agent instructions (CLAUDE.md / AGENTS.md)
 
-Inside the sandbox, `$HOME` is `.sbx-home`, so that is where Claude Code and Codex look for
-their user-level instructions: `.sbx-home/.claude/CLAUDE.md` and `.sbx-home/.codex/AGENTS.md`.
+Inside the sandbox, `$HOME` is `.sbx-home`, so that is where Claude Code, Codex and Warp look for
+their user-level instructions: `.sbx-home/.claude/CLAUDE.md`, `.sbx-home/.codex/AGENTS.md` and
+`.sbx-home/.agents/AGENTS.md`.
 
 On first run sbx fills them from **`~/.config/sbx/AGENTS.md` on the host** (or
 `$XDG_CONFIG_HOME/sbx/AGENTS.md`), if that file exists. Put your personal preferences there
@@ -32,11 +33,13 @@ Auto-updates stay on, so per-project installs keep updating.
 |---|---|
 | Claude Code | env: `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_FEEDBACK_COMMAND` (also `/bug`, `/share`), `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY` |
 | Codex | `.sbx-home/.codex/config.toml`: `analytics.enabled = false` (also stops its Statsig metrics exporter), `feedback.enabled = false` |
+| Warp | `.sbx-home/.config/warp-terminal/cli/settings.toml`: `privacy.telemetry_enabled = false`, `privacy.crash_reporting_enabled = false` |
 | pi | env: `PI_OFFLINE=1`, `PI_TELEMETRY=0`, `PI_SKIP_VERSION_CHECK=1`; settings.json: `enableInstallTelemetry: false` |
 | Other tools | env: `DO_NOT_TRACK=1` (cross-tool convention), `HF_HUB_DISABLE_TELEMETRY=1`, `GRADIO_ANALYTICS_ENABLED=False`, `NEXT_TELEMETRY_DISABLED=1`, `DOTNET_CLI_TELEMETRY_OPTOUT=1` |
 
 The environment variables are set on every run, so they also apply to existing projects. The
-Codex `config.toml` is only written if absent, like every other generated file.
+Codex `config.toml` and the Warp `settings.toml` are only written if absent, like every other
+generated file.
 
 **Side effect in Claude Code:** `DISABLE_TELEMETRY` also turns off feature-flag fetching, so
 features that depend on it, such as Remote Control, aren't available.
@@ -47,7 +50,7 @@ auto-updates, release notes and status checks. Add it yourself in
 if you want those gone too.
 
 **To allow telemetry:** run `SBX_TELEMETRY=1 sbx -- …`. That skips all of the environment variables
-above and won't write the Codex config. A Codex config that's already there stays as it is.
+above and won't write the Codex or Warp config. A config that's already there stays as it is.
 Removing single variables with `SBX_ENV` doesn't work: Claude Code's `DISABLE_*` variables opt out
 whenever they're set, even to `0`.
 
@@ -214,3 +217,31 @@ Installed into `.sbx-home/.npm-global` (needs npm on the host). Login, config an
 - **No `--offline`:** Codex needs OpenAI's API.
 - **Telemetry:** the first run writes `.sbx-home/.codex/config.toml` with analytics and feedback
   off ([see above](#telemetry-off-by-default)). Add your own Codex settings to that file.
+
+## Warp
+
+```bash
+SBX_ENV="WARP_API_KEY" sbx -- warp
+```
+
+The first run installs the [Warp Agent CLI](https://docs.warp.dev/agents/cli/) with
+`curl -fsSL https://app.warp.dev/download/agent-cli | bash` inside the sandbox. It lands in
+`.sbx-home/.warp/tui/` (about 240 MB per project), linked at `.sbx-home/.local/bin/warp`, and
+updates itself there. The desktop app isn't needed.
+
+- **Login with an API key:** create one in Warp under Settings > Cloud platform > API keys and
+  pass it with `SBX_ENV="WARP_API_KEY"`. Warp keeps a browser login in the system keyring
+  (Secret Service over D-Bus), which sbx doesn't provide, so a browser login may not be kept
+  between runs. The same goes for model-provider keys stored with `--set-provider-api-key`.
+  Why there's no keyring: [decisions.md](decisions.md#warp-login).
+- **No inner sandbox:** Warp asks before running commands and has a list of blocked commands,
+  but doesn't sandbox them. sbx is the only boundary, more so with `--auto-approve`.
+- **Instructions:** `.sbx-home/.agents/AGENTS.md`, Warp's global rules file.
+- **Telemetry:** the first run writes `.sbx-home/.config/warp-terminal/cli/settings.toml` with
+  telemetry and crash reports off ([see above](#telemetry-off-by-default)). These settings
+  aren't in Warp's docs but are in its settings schema (`warp dump-settings-schema`). Warp adds
+  its own defaults to the file later.
+- **No `--offline`:** Warp needs Warp's servers. Conversations are stored in your Warp account,
+  not in the project.
+- **`OPENAI_*`:** removed for Warp like for Codex, unless passed with `SBX_ENV`.
+- Warp logs a D-Bus error about `org.freedesktop.Application` at startup. It's harmless.
