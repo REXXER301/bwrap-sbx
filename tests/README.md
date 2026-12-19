@@ -14,7 +14,7 @@ because the later results wouldn't prove anything. A run where no suite matches 
 of passing with nothing checked.
 
 Requires rootless `podman` on the host. The first build pulls `archlinux:latest` and installs
-`bubblewrap` and `socat`, so it needs network. The test run itself does not.
+`bubblewrap`, `socat` and `perl`, so it needs network. The test run itself does not.
 
 CI runs the same `tests/run.sh` on GitHub Actions (`.github/workflows/isolation-tests.yml`)
 for pushes to `main` and pull requests that touch `sbx` or `tests/`. There, `run.sh` also
@@ -66,7 +66,7 @@ outside changed.
 | `20-writes` | project: create, change, delete one probe file. `/etc` and `/usr` canaries: append, truncate, chmod, touch, rename, delete, create beside, hard-link into the project all fail. Hidden canaries and symlinks planted in the project can't reach the real files. Symlinks planted in `.sbx-home`, or a symlinked `.sbx-home`, can't redirect sbx's own setup writes. Private `/tmp` and `/dev/shm`; `--ro` is read-only |
 | `30-mounts` | the project is the only writable host mount; `/usr`, `/etc` and `--ro` are read-only; mount, remount-rw and umount fail, even from a nested user namespace; minimal `/dev`, no block devices, `mknod` fails |
 | `40-processes` | outer processes invisible, separate IPC (`/dev/shm`, SysV), no capabilities, `no_new_privs`, `--no-userns`, environment cleared, `SBX_ENV` pass-through |
-| `50-network` | `--offline`: own netns with only `lo`; host TCP, abstract and path unix sockets unreachable; only the bridged model port works. Online: path unix sockets in the host's `/tmp` unreachable |
+| `50-network` | `--offline`: own netns with only `lo`; host TCP, abstract and path unix sockets unreachable; only the bridged model port works. Online: path unix sockets in the host's `/tmp` unreachable; with Landlock ABI 6 (Linux 6.12+) the host's abstract sockets too, while sockets made inside still work; without it, sbx refuses to run online next to an abstract D-Bus socket. With no `perl` on PATH (every kernel): the same refusal, and otherwise the once-per-project Landlock note |
 | `60-cli-guards` | sbx refuses `/`, `/tmp`, `$HOME`, `--ro` of `/`, `$HOME` or a project parent, bad `--port`/`--allow`, `--publish` without `--offline` |
 
 `KNOWN` lines report behaviour the main README lists under "What this does not protect

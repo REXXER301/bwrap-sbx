@@ -35,6 +35,7 @@ jobs:
         run: |
           podman --version
           uname -r
+          perl -e 'my $r = syscall(444, 0, 0, 1); print "landlock abi: ", ($r < 0 ? 0 : $r), "\n"'
 
       - name: Run isolation suite
         run: tests/run.sh

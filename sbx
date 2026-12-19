@@ -26,7 +26,8 @@
 # The environment is cleared; pass extra variables with SBX_ENV="NAME1 NAME2".
 # Telemetry is off by default for the agents and common tools; SBX_TELEMETRY=1 allows it.
 # Not a VM: see "What this does not protect against" in the README.
-# Requires: bubblewrap (+ socat for --offline / --publish).
+# Requires: bubblewrap (+ socat for --offline / --publish; perl and Linux 6.12+ to block
+# the host's abstract unix sockets).
 
 set -u
 
@@ -113,7 +114,7 @@ fi
 # that points elsewhere resolves to nothing there, and the write fails instead
 # of landing on the host. noclobber refuses a symlink as the file itself.
 home_sh() {
-    bwrap --unshare-all --die-with-parent \
+    bwrap --unshare-all --die-with-parent --clearenv --setenv PATH /usr/bin \
         --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
         --bind "$root" "$root" --remount-ro / \
         -- /usr/bin/bash -c "$1" sbx "${@:2}"
@@ -127,7 +128,7 @@ home_write() {
     if [[ ! -L $f ]] && home_sh 'set -C; mkdir -p -- "${1%/*}" && cat >"$1"' "$f" 2>/dev/null; then
         return 0
     fi
-    echo "sbx: not writing $f: it, or a folder above it, is a symlink pointing outside the project" >&2
+    echo "sbx: could not write $f — is it, or a folder above it, a symlink pointing outside the project?" >&2
     return 2
 }
 
@@ -381,6 +382,53 @@ else
     fi
 fi
 
+# ---- abstract unix sockets (Landlock) ---------------------------------------
+# Abstract unix sockets belong to the network namespace, not the filesystem, so
+# online the sandbox can reach the host's: an X11 or XWayland display (screen,
+# keystrokes), sometimes a D-Bus session bus (which can start programs outside).
+# Landlock (Linux 6.12+, ABI 6) can scope them: processes started through sbx
+# can then only connect to abstract sockets created inside the sandbox. perl
+# applies it right before the command starts; its syscall numbers are the same
+# on every architecture (landlock_create_ruleset 444, landlock_restrict_self 446).
+# bwrap has already set no_new_privs, which Landlock needs without root.
+ll_pl='
+my $abi = syscall(444, 0, 0, 1);    # LANDLOCK_CREATE_RULESET_VERSION
+if (($ARGV[0] // "") eq "--abi") { print $abi < 0 ? 0 : $abi; exit 0 }
+my $attr = pack("QQQ", 0, 0, 1);    # no fs or net rules; scoped: ABSTRACT_UNIX_SOCKET
+my $fd = syscall(444, $attr, length $attr, 0);
+$fd >= 0 or die "sbx: landlock_create_ruleset: $!\n";
+syscall(446, $fd, 0) == 0 or die "sbx: landlock_restrict_self: $!\n";
+open(my $h, "<&=", $fd) and close $h;
+exec { $ARGV[0] } @ARGV or do { warn "sbx: $ARGV[0]: $!\n"; exit 127 };
+'
+ll=()
+ll_perl=$(command -v perl 2>/dev/null)
+ll_abi=0
+[[ $ll_perl == /usr/* ]] && ll_abi=$("$ll_perl" -e "$ll_pl" -- --abi 2>/dev/null)
+if ((ll_abi >= 6)); then
+    ll=("$ll_perl" -e "$ll_pl" --)
+elif ((!offline)); then
+    # Offline, the sandbox has its own network namespace and sees none of them.
+    # A session bus on an abstract socket is a way out (systemd --user can start
+    # anything), so don't run online with one that can't be blocked.
+    if grep -q ' @/tmp/dbus-' /proc/net/unix 2>/dev/null; then
+        echo "sbx: refusing to run online: the D-Bus session bus listens on an abstract socket," >&2
+        echo "     which the sandbox could use to start programs outside it. Blocking that needs" >&2
+        echo "     Linux 6.12+ and perl. Use --offline, or a session bus on a path socket" >&2
+        echo "     (the default with systemd --user)." >&2
+        exit 1
+    fi
+    if [[ $ll_perl != /usr/* ]]; then
+        why="it needs perl in /usr"
+    else
+        why="it needs Landlock ABI 6 (Linux 6.12+), this kernel has ${ll_abi/#0/none}"
+    fi
+    note_once landlock "the sandbox can reach the host's abstract unix sockets, such as an X11 display; $why. See the README (Abstract unix sockets)"
+fi
+
+# Run a command in the sandbox, with the Landlock scope when it is available.
+sandbox() { bwrap "${bw[@]}" -- "${ll[@]}" "$@"; }
+
 # ---- agent instructions -----------------------------------------------------
 # User-level memory for claude (CLAUDE.md) and codex (AGENTS.md). Copied from
 # ~/.config/sbx/AGENTS.md on the host if that exists, otherwise a generic
@@ -424,7 +472,7 @@ if [[ ${cmd[0]} == pi ]]; then
         fi
         command -v npm >/dev/null || { echo "sbx: pi install needs npm on the host" >&2; exit 1; }
         echo "sbx: installing pi into $home/.npm-global ..."
-        bwrap "${bw[@]}" -- bash -c 'npm config set prefix "$HOME/.npm-global" && npm install -g --ignore-scripts @earendil-works/pi-coding-agent' \
+        sandbox bash -c 'npm config set prefix "$HOME/.npm-global" && npm install -g --ignore-scripts @earendil-works/pi-coding-agent' \
             || exit 1
     fi
 
@@ -495,7 +543,7 @@ if [[ ${cmd[0]} == claude ]]; then
         :   # installed system-wide, already inside the read-only /usr
     elif [[ ! -x $cc_bin ]]; then
         echo "sbx: installing Claude Code into $home/.local ..."
-        bwrap "${bw[@]}" -- bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
+        sandbox bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
         if [[ ! -x $cc_bin ]]; then
             echo "sbx: install failed. Either run it again, use --host-claude to borrow" >&2
             echo "     the host binary, or install via npm (needs node 22+):" >&2
@@ -546,7 +594,7 @@ if [[ ${cmd[0]} == codex ]]; then
         echo "sbx: installing Codex into $home/.npm-global ..."
         # No --ignore-scripts: the package may fetch its platform binary in a
         # postinstall step, like Claude Code's npm package.
-        bwrap "${bw[@]}" -- bash -c 'npm config set prefix "$HOME/.npm-global" && npm install -g @openai/codex' \
+        sandbox bash -c 'npm config set prefix "$HOME/.npm-global" && npm install -g @openai/codex' \
             || exit 1
         if [[ ! -x $cx_bin ]]; then
             echo "sbx: codex install failed — run it again, or check 'sbx -- npm install -g @openai/codex' output" >&2
@@ -591,7 +639,7 @@ if [[ ${cmd[0]} == warp ]]; then
     wp_bin=$home/.local/bin/warp
     if [[ ! -x $wp_bin ]]; then
         echo "sbx: installing the Warp Agent CLI into $home/.warp ..."
-        bwrap "${bw[@]}" -- bash -c 'curl -fsSL https://app.warp.dev/download/agent-cli | bash'
+        sandbox bash -c 'curl -fsSL https://app.warp.dev/download/agent-cli | bash'
         if [[ ! -x $wp_bin ]]; then
             echo "sbx: warp install failed — run it again, or check" >&2
             echo "     sbx -- bash -c 'curl -fsSL https://app.warp.dev/download/agent-cli | bash'" >&2
@@ -624,8 +672,8 @@ if ((offline)); then
     for p in "${pub_ports[@]}"; do
         inner+="socat UNIX-LISTEN:/run/sbx-pub/$p.sock,fork,mode=600 TCP:127.0.0.1:$p >/dev/null 2>&1 & "
     done
-    bwrap "${bw[@]}" -- bash -c "$inner exec $q"
+    sandbox bash -c "$inner exec $q"
 else
-    bwrap "${bw[@]}" -- "${cmd[@]}"
+    sandbox "${cmd[@]}"
 fi
 exit $?

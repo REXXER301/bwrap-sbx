@@ -62,3 +62,23 @@ Short notes on choices that aren't obvious from the code.
   - Only Warp needs it today. `gh` and Codex fall back to files, Claude Code and pi use files.
 - **Never the host keyring or session bus.** It would expose every stored secret, and
   `systemd --user` on that bus can start programs outside the sandbox.
+
+## Abstract unix sockets
+
+- **Landlock scoping, not a separate network.** Online, the sandbox shares the host network
+  namespace and with it the host's abstract unix sockets (X11, XWayland, sometimes D-Bus).
+  Landlock's `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` (Linux 6.12+) blocks exactly those and
+  nothing else: sockets created inside, path sockets and TCP keep working. A network namespace
+  of its own would need a proxy for all traffic, and tools that ignore `HTTPS_PROXY` would
+  break.
+- **Applied by perl.** bwrap has no Landlock option. Perl's `syscall` reaches the two
+  syscalls without a compiled helper, keeping sbx one bash file, and perl is part of every
+  base system that has git. Python's ctypes would work too, but starts slower.
+- **Fails open with a note, except for D-Bus.** On older kernels, or without perl, sbx runs
+  and notes it once. A session bus on an abstract socket is a way out of the sandbox
+  (`systemd --user` can start anything), so with one present and no Landlock, sbx refuses to
+  run online.
+- **No TCP port allowlist.** Landlock can also limit outgoing TCP ports (ABI 4). Allowing
+  only 80 and 443 would block local services on other ports, but not the LAN on those
+  ports, UDP, or sending data out over 443. It would also break ssh, sites on other ports and
+  Claude Code's inner sandbox proxy, which listens on a local port.
