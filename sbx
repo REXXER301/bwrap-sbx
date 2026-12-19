@@ -19,6 +19,7 @@
 #   sbx --host-claude -- claude   run the host's claude binary, install nothing
 #   sbx -- codex                  OpenAI Codex CLI
 #   sbx -- codex login --device-auth   one-time login per project
+#   SBX_ENV="WARP_API_KEY" sbx -- warp   Warp Agent CLI, logged in with an API key
 #
 # Design goals: only $PWD is writable, and it keeps its real path so venvs stay
 # valid outside. $HOME, /mnt, / and everything else are absent or read-only.
@@ -361,6 +362,18 @@ write_agent_memory() {
     echo "sbx: wrote $1"
 }
 
+# The base sandbox points OPENAI_* at llama.cpp for pi. Online agents must not
+# pick that up, or they would send requests to the local server with a fake
+# key. A real key passed with SBX_ENV="OPENAI_API_KEY" is kept.
+drop_llama_openai_env() {
+    bw+=(--unsetenv OPENAI_BASE_URL)
+    if [[ " ${SBX_ENV:-} " == *" OPENAI_API_KEY "* && -n ${OPENAI_API_KEY-} ]]; then
+        bw+=(--setenv OPENAI_API_KEY "$OPENAI_API_KEY")
+    else
+        bw+=(--unsetenv OPENAI_API_KEY)
+    fi
+}
+
 # ---- pi bootstrap -----------------------------------------------------------
 # Runs only when the command is `pi`, and only for whatever is missing.
 if [[ ${cmd[0]} == pi ]]; then
@@ -486,14 +499,7 @@ if [[ ${cmd[0]} == codex ]]; then
         exit 1
     fi
 
-    # The base sandbox points OPENAI_* at llama.cpp for pi. Codex must not pick
-    # that up, or it would send its requests to the local server with a fake key.
-    bw+=(--unsetenv OPENAI_BASE_URL)
-    if [[ " ${SBX_ENV:-} " == *" OPENAI_API_KEY "* && -n ${OPENAI_API_KEY-} ]]; then
-        bw+=(--setenv OPENAI_API_KEY "$OPENAI_API_KEY")
-    else
-        bw+=(--unsetenv OPENAI_API_KEY)
-    fi
+    drop_llama_openai_env
 
     cx_bin=$home/.npm-global/bin/codex
     sys_cx=$(command -v codex || true)
@@ -531,6 +537,52 @@ EOF
     if [[ ! -f $home/.codex/auth.json && ${cmd[1]-} != login && " ${SBX_ENV:-} " != *" OPENAI_API_KEY "* ]]; then
         echo "sbx: codex is not logged in for this project yet. Run once:" >&2
         echo "     sbx -- codex login --device-auth" >&2
+    fi
+fi
+
+# ---- warp bootstrap ---------------------------------------------------------
+# Warp Agent CLI. Same contract: install into the project's sandbox HOME, only
+# what is missing. Its installer puts versions in ~/.warp/tui and links
+# ~/.local/bin/warp; settings live in ~/.config/warp-terminal/cli.
+# Warp keeps its login in the Secret Service keyring, which sbx doesn't provide
+# (see docs/decisions.md), so WARP_API_KEY is the supported login.
+if [[ ${cmd[0]} == warp ]]; then
+    if ((offline)); then
+        echo "sbx: warp talks to Warp's servers — --offline has no route there." >&2
+        echo "     Use 'sbx -- warp', or 'sbx --offline -- pi' for the local model." >&2
+        exit 1
+    fi
+
+    drop_llama_openai_env
+
+    wp_bin=$home/.local/bin/warp
+    if [[ ! -x $wp_bin ]]; then
+        echo "sbx: installing the Warp Agent CLI into $home/.warp ..."
+        bwrap "${bw[@]}" -- bash -c 'curl -fsSL https://app.warp.dev/download/agent-cli | bash'
+        if [[ ! -x $wp_bin ]]; then
+            echo "sbx: warp install failed — run it again, or check" >&2
+            echo "     sbx -- bash -c 'curl -fsSL https://app.warp.dev/download/agent-cli | bash'" >&2
+            exit 1
+        fi
+    fi
+
+    # Warp's global rules file, shared by every project in its normal setup.
+    write_agent_memory "$home/.agents/AGENTS.md"
+
+    # Not in Warp's docs, but in its settings schema (warp dump-settings-schema).
+    wp_settings=$home/.config/warp-terminal/cli/settings.toml
+    if [[ ${SBX_TELEMETRY:-0} != 1 && ! -f $wp_settings ]]; then
+        mkdir -p "${wp_settings%/*}"
+        cat >"$wp_settings" <<'EOF'
+[privacy]
+telemetry_enabled = false
+crash_reporting_enabled = false
+EOF
+        echo "sbx: wrote $wp_settings"
+    fi
+
+    if [[ " ${SBX_ENV:-} " != *" WARP_API_KEY "* || -z ${WARP_API_KEY-} ]]; then
+        note_once warp-login "warp keeps its login in a system keyring, which sbx doesn't provide, so a browser login may not be kept. Use an API key: SBX_ENV=\"WARP_API_KEY\" sbx -- warp"
     fi
 fi
 

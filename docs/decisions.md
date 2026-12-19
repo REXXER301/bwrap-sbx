@@ -46,3 +46,19 @@ Short notes on choices that aren't obvious from the code.
   project could plant an MCP server that runs in every other project's sandbox.
 - **API keys stay opt-in.** `SBX_ENV="ANTHROPIC_API_KEY"` avoids the login, but it's
   billed per token and every sandbox sees the same key.
+
+## Warp login
+
+- **API key instead of a keyring.** Warp keeps its login in the Secret Service keyring over
+  D-Bus. sbx has neither, so `SBX_ENV="WARP_API_KEY"` is the supported login.
+- **No keyring inside the sandbox for now.** A private keyring per project would work, but:
+  - It adds no protection. It has to unlock without a password, and any process on its D-Bus
+    can read every secret, so it's no stronger than a file in `.sbx-home`.
+  - It needs a D-Bus daemon and a keyring service on every run, against the "no daemon" design.
+    Which keyring is installed differs by distro and WSL, and some may try to open a window.
+  - Online, the sandbox shares the host network namespace. An abstract unix socket for its
+    D-Bus would be reachable from the host and other sandboxes, so other projects could read
+    the login. It would need a path socket and a test for that.
+  - Only Warp needs it today. `gh` and Codex fall back to files, Claude Code and pi use files.
+- **Never the host keyring or session bus.** It would expose every stored secret, and
+  `systemd --user` on that bus can start programs outside the sandbox.

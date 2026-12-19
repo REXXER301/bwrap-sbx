@@ -1,7 +1,7 @@
 # bwrap-sbx
 
 Minimal bubblewrap sandbox rooted at your project directory. Built for AI coding agents
-(Claude Code, Codex, pi), but works for pretty much anything. Supports Linux and Windows over WSL2.
+(Claude Code, Codex, Warp, pi), but works for pretty much anything. Supports Linux and Windows over WSL2.
 
 ```bash
 cd ~/projects/foo
@@ -46,7 +46,7 @@ an empty root filesystem, then adds exactly these mounts. Anything not listed, s
   an author (the default agent instructions say to reuse the last commit's), and you push
   from the host.
 - **No telemetry by default.** Telemetry, error reporting and feedback prompts are off for
-  Claude Code, Codex, pi and common tools (`DO_NOT_TRACK=1`). Auto-updates stay on.
+  Claude Code, Codex, Warp, pi and common tools (`DO_NOT_TRACK=1`). Auto-updates stay on.
   `SBX_TELEMETRY=1` allows telemetry. Details: [docs/agents.md](docs/agents.md#telemetry-off-by-default).
 - **Network:** by default the sandbox shares the host network. `--offline` removes the
   network entirely, apart from one bridged local model endpoint (llama.cpp on
@@ -111,6 +111,7 @@ sbx -- claude                        # Claude Code, its own bash sandbox enabled
 sbx -- claude --dangerously-skip-permissions
 sbx -- codex login --device-auth     # once per project
 sbx -- codex
+SBX_ENV="WARP_API_KEY" sbx -- warp   # Warp Agent CLI, logged in with an API key
 ```
 
 - Logins are **per project**, because `$HOME` is per project.
@@ -206,7 +207,7 @@ Provided as-is. Issues and PRs are welcome, but there is no support commitment.
 
 Developed with AI assistance, tested manually on CachyOS and WSL2 (Ubuntu 24.04) as well as with automated tests (see [tests](/tests)).
 
-The tools sbx can download and run (Claude Code, Codex, pi) are third-party software
+The tools sbx can download and run (Claude Code, Codex, Warp, pi) are third-party software
 under their own licenses and terms.
 
 ## License
