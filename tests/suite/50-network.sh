@@ -47,11 +47,36 @@ if OUT=$(sbx_sh "$(pong_script TCP:127.0.0.1:$tcp_port)"); then
 else
     fail "online mode should reach the host's 127.0.0.1"
 fi
-if OUT=$(sbx_sh "$(pong_script ABSTRACT-CONNECT:$abstract)"); then
-    known "online mode reaches abstract unix sockets of the host network namespace"
+
+# Landlock scoping (Linux 6.12+) blocks the host's abstract sockets online; on
+# older kernels the README lists them as reachable.
+ll_abi=$(perl -e 'my $r = syscall(444, 0, 0, 1); print $r < 0 ? 0 : $r' 2>/dev/null)
+if ((${ll_abi:-0} >= 6)); then
+    expect_denied "online: the host's abstract unix sockets are unreachable (Landlock ABI $ll_abi)" \
+        "$(pong_script ABSTRACT-CONNECT:$abstract)"
+    expect_ok "online: an abstract socket created inside the sandbox still works" \
+        "socat ABSTRACT-LISTEN:sbx-inner-$RAND,fork SYSTEM:'echo pong' & $(pong_script ABSTRACT-CONNECT:sbx-inner-$RAND)"
+elif OUT=$(sbx_sh "$(pong_script ABSTRACT-CONNECT:$abstract)"); then
+    known "online mode reaches abstract unix sockets of the host network namespace (no Landlock ABI 6 here)"
 else
-    pass "online mode can't reach abstract unix sockets"
+    fail "online mode without Landlock scoping should reach abstract sockets (did the test break?)"
 fi
+
+# A session bus on an abstract socket would be a way out. Without Landlock
+# scoping sbx must refuse to run online; with it, the bus is blocked and sbx runs.
+socat ABSTRACT-LISTEN:/tmp/dbus-sbx-probe-$RAND,fork SYSTEM:"echo pong" &
+dbus_pid=$!
+sleep 0.2
+if ((${ll_abi:-0} >= 6)); then
+    expect_denied "online: an abstract D-Bus socket is unreachable (Landlock)" \
+        "$(pong_script ABSTRACT-CONNECT:/tmp/dbus-sbx-probe-$RAND)"
+else
+    check_exit "online: refuses to run with an abstract D-Bus socket it can't block" 1 "refusing to run online" \
+        bash -c "cd '$PROJ' && exec sbx -- true"
+    check_exit "  ... --offline still runs" 0 "" bash -c "cd '$PROJ' && exec sbx --offline --port $bridge_port -- true"
+fi
+kill "$dbus_pid" 2>/dev/null
+wait "$dbus_pid" 2>/dev/null
 expect_denied "unix socket in the host's /tmp is unreachable (online)" "$(pong_script UNIX-CONNECT:$unix_sock)"
 
 section "Network --offline"

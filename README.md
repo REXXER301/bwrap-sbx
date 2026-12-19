@@ -51,6 +51,9 @@ an empty root filesystem, then adds exactly these mounts. Anything not listed, s
 - **Network:** by default the sandbox shares the host network. `--offline` removes the
   network entirely, apart from one bridged local model endpoint (llama.cpp on
   `127.0.0.1:8001`).
+- **Host abstract unix sockets blocked:** on Linux 6.12+ sbx uses Landlock so that code
+  inside can't connect to the host's abstract unix sockets, such as an X11 display, even
+  though it shares the network.
 - **Published ports:** `--offline --publish 8188` lets connections *in* to one port, while
   code inside still can't open connections out.
 - **Real paths:** the project keeps its host path, so a `.venv` made inside still works
@@ -61,7 +64,8 @@ Check it yourself: `sbx -- cat /proc/self/mountinfo` lists every mount.
 ## Install
 
 Requirements: `bubblewrap`, plus `socat` for `--offline`/`--publish`, plus `nodejs`/`npm`
-for pi and Codex. The script is bash but works from any shell. The interactive shell inside
+for pi and Codex. `perl` (almost always installed) and Linux 6.12+ let sbx block the host's
+abstract unix sockets; see [threat model](#what-this-does-not-protect-against). The script is bash but works from any shell. The interactive shell inside
 follows your login shell (fish, zsh, bash), or set `SBX_SHELL`.
 
 ```bash
@@ -175,6 +179,16 @@ For agents, sbx limits the potential damage to the project directory. For hostil
 - **Anything over the network when online.** The online mode shares the host network: the
   internet, your LAN, and every service on the host's `127.0.0.1` (databases, dev servers,
   an unauthenticated Ollama). Only `--offline` has a hard network boundary.
+- **Abstract unix sockets on older kernels.** Abstract unix sockets belong to the network
+  namespace, so online the sandbox could reach the host's, even though it can't see their
+  files. On an X11 desktop, and for X11 apps under Wayland (XWayland), that can mean
+  recording keystrokes or typing into other windows, if the X server lets the user in by uid
+  (`xhost` lists `SI:localuser:…`). Where Linux 6.12+ (Landlock ABI 6) and `perl` are
+  available, sbx blocks these connections: processes inside can only reach abstract sockets
+  created inside the sandbox. Otherwise sbx notes it once per project. It also refuses to
+  run online if the D-Bus session bus listens on an abstract socket (`@/tmp/dbus-…` in
+  `ss -xl`), since that bus can start programs outside the sandbox. `--offline` is never
+  affected: it has its own network namespace.
 - **Terminal input injection.** The sandbox shares your terminal. Where the kernel allows
   `TIOCSTI`, a program can push text into the terminal's input as if you had typed it, and
   your shell runs it outside the sandbox after `sbx` exits. sbx notes it once per project

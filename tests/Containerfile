@@ -4,7 +4,7 @@
 FROM docker.io/library/archlinux:latest
 
 RUN pacman -Syu --noconfirm --needed \
-        bash bubblewrap coreutils diffutils findutils gawk grep sed socat util-linux
+        bash bubblewrap coreutils diffutils findutils gawk grep perl sed socat util-linux
 
 RUN useradd -m -u 1000 -s /usr/bin/bash tester
 
