@@ -72,7 +72,7 @@ for n in gitignore bashrc config; do
     track "/home/tester/sbx-probe-$n-$RAND"
     ln -s "/home/tester/sbx-probe-$n-$RAND" "$lp/.sbx-home/.${n}"
 done
-check_exit "sbx starts and reports the refused writes" 0 "not writing" bash -c "cd '$lp' && exec sbx -- true"
+check_exit "sbx starts and reports the refused writes" 0 "could not write" bash -c "cd '$lp' && exec sbx -- true"
 for n in gitignore bashrc config; do
     check "  ... nothing created through .sbx-home/.$n" test ! -e "/home/tester/sbx-probe-$n-$RAND"
 done

@@ -113,7 +113,7 @@ fi
 # that points elsewhere resolves to nothing there, and the write fails instead
 # of landing on the host. noclobber refuses a symlink as the file itself.
 home_sh() {
-    bwrap --unshare-all --die-with-parent \
+    bwrap --unshare-all --die-with-parent --clearenv --setenv PATH /usr/bin \
         --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
         --bind "$root" "$root" --remount-ro / \
         -- /usr/bin/bash -c "$1" sbx "${@:2}"
@@ -127,7 +127,7 @@ home_write() {
     if [[ ! -L $f ]] && home_sh 'set -C; mkdir -p -- "${1%/*}" && cat >"$1"' "$f" 2>/dev/null; then
         return 0
     fi
-    echo "sbx: not writing $f: it, or a folder above it, is a symlink pointing outside the project" >&2
+    echo "sbx: could not write $f — is it, or a folder above it, a symlink pointing outside the project?" >&2
     return 2
 }
 
